@@ -117,8 +117,31 @@ This is independent of the exit code — a script can print `NO_CHANGE` and stil
 If neither signal is available, "Updated" shows as unknown rather than guessing.
 
 
+## Single Sign-On
+
+The admin panel can use any OpenID Connect provider. Set the `OIDC_*` values from `.env.example`, then run `./rebuild.sh --force`. `OIDC_REDIRECT_URI` must be the public address of this dashboard followed by `/api/admin/oidc/callback`, and you need to browse the dashboard at that same address when signing in.
+
+SSO works alongside the password login. Set `PASSWORD_LOGIN_ENABLED=false` to allow SSO only; if SSO then stops working, set it back to `true` in `.env` to get back in.
+
+Authelia client example (under `identity_providers.oidc.clients`):
+
+```yaml
+- client_id: deployment-helper
+  client_name: Deployment Helper
+  client_secret: '$pbkdf2-sha512$...'   # authelia crypto hash generate pbkdf2 --random
+  authorization_policy: two_factor
+  require_pkce: true
+  pkce_challenge_method: S256
+  redirect_uris:
+    - https://deploy.example.com/api/admin/oidc/callback
+  scopes: [openid, profile, email, groups]
+  token_endpoint_auth_method: client_secret_basic
+```
+
+Put the plain-text secret in `OIDC_CLIENT_SECRET` and the hashed one in Authelia. Logging out of the dashboard does not log you out of the provider.
+
 ## Security
 
-- Exposed via Cloudflare Tunnel + Cloudflare Access — no additional auth layer inside the app
+- Exposed via Cloudflare Tunnel + Cloudflare Access; the only in-app login protects the admin panel (password and/or SSO)
 - Only executes scripts explicitly listed in `.env` — no arbitrary command execution
 - The Docker socket is mounted read-write to allow deploy scripts to run `docker`/`docker compose` commands

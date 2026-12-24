@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
@@ -20,8 +21,11 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
+
+from app import sso  # noqa: E402  (reads env vars)
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
@@ -43,6 +47,10 @@ SCHEDULER_POLL_INTERVAL = 30  # seconds
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 SESSION_COOKIE = "admin_session"
 SESSION_TTL = 8 * 3600  # 8 hours
+PASSWORD_LOGIN_ENABLED = os.getenv("PASSWORD_LOGIN_ENABLED", "true").strip().lower() not in (
+    "false", "0", "no", "off",
+)
+SSO = sso.SSOConfig()
 
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587") or 587)
@@ -105,9 +113,25 @@ def get_project_map() -> dict[str, dict]:
     return {p["id"]: p for p in get_projects()}
 
 
+if SSO.client_id and not SSO.enabled:
+    logging.getLogger("uvicorn.error").warning("SSO disabled, missing: %s", ", ".join(SSO.missing()))
+if not PASSWORD_LOGIN_ENABLED and not SSO.enabled:
+    logging.getLogger("uvicorn.error").warning(
+        "Password login is disabled and SSO is not configured: nobody can open the admin panel"
+    )
+
+
 # ── App ────────────────────────────────────────────────────────────────────
 
 app = FastAPI(title="Deployment Dashboard")
+# Short-lived cookie holding the OIDC state/nonce between redirect and callback.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=secrets.token_urlsafe(32),
+    session_cookie="oidc_state",
+    max_age=600,
+    same_site="lax",
+)
 
 
 @app.get("/", include_in_schema=False)
@@ -537,21 +561,43 @@ async def docker_logs(project_id: str) -> dict:
 # ── Admin routes (project config management) ────────────────────────────────
 
 
+def _start_session(response: Response, secure: bool = False) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        _new_session(),
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        max_age=SESSION_TTL,
+    )
+
+
+app.include_router(
+    sso.build_router(
+        SSO, lambda response: _start_session(response, SSO.redirect_uri.startswith("https://"))
+    )
+)
+
+
+@app.get("/api/admin/auth-config")
+async def admin_auth_config() -> dict:
+    return {
+        "password_enabled": PASSWORD_LOGIN_ENABLED,
+        "sso_enabled": SSO.enabled,
+        "sso_name": SSO.provider_name,
+    }
+
+
 @app.post("/api/admin/login")
 async def admin_login(payload: dict, response: Response) -> dict:
+    if not PASSWORD_LOGIN_ENABLED:
+        raise HTTPException(403, "Password login is disabled")
     if not ADMIN_PASSWORD:
         raise HTTPException(500, "ADMIN_PASSWORD is not configured on the server")
     password = str(payload.get("password", ""))
     if not secrets.compare_digest(password, ADMIN_PASSWORD):
         raise HTTPException(401, "Incorrect password")
-    token = _new_session()
-    response.set_cookie(
-        SESSION_COOKIE,
-        token,
-        httponly=True,
-        samesite="lax",
-        max_age=SESSION_TTL,
-    )
+    _start_session(response)
     return {"ok": True}
 
 

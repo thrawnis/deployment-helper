@@ -807,12 +807,43 @@ async function openAdmin() {
   }
 }
 
-function renderAdminLogin() {
+const SSO_ERRORS = {
+  denied: 'Your account is not allowed to manage this dashboard',
+  failed: 'Single sign-on failed. Check the container logs for details',
+  provider: 'Could not reach the sign-in provider',
+};
+
+async function renderAdminLogin() {
   adminTitle.textContent = 'Admin Login';
   adminBody.innerHTML = '';
 
+  let auth = { password_enabled: true, sso_enabled: false };
+  try { auth = await api('GET', '/api/admin/auth-config'); } catch (_) {}
+
+  adminBody.innerHTML = '';
   const narrow = document.createElement('div');
   narrow.className = 'admin-narrow';
+  adminBody.appendChild(narrow);
+
+  if (auth.sso_enabled) {
+    const ssoBtn = document.createElement('button');
+    ssoBtn.type = 'button';
+    ssoBtn.className = 'btn-primary';
+    ssoBtn.style.cssText = 'width:100%; margin-bottom:1rem;';
+    ssoBtn.textContent = `Sign in with ${auth.sso_name}`;
+    ssoBtn.onclick = () => { location.href = '/api/admin/oidc/login'; };
+    narrow.appendChild(ssoBtn);
+  }
+
+  if (!auth.password_enabled) {
+    if (!auth.sso_enabled) {
+      const p = document.createElement('p');
+      p.style.cssText = 'color:var(--muted); font-size:0.85rem;';
+      p.textContent = 'Password login is disabled and single sign-on is not configured. Check the .env file and the container logs.';
+      narrow.appendChild(p);
+    }
+    return;
+  }
 
   const form = document.createElement('form');
   form.innerHTML = `
@@ -830,7 +861,6 @@ function renderAdminLogin() {
   actions.appendChild(submitBtn);
   form.appendChild(actions);
   narrow.appendChild(form);
-  adminBody.appendChild(narrow);
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -1101,6 +1131,12 @@ function adminProjectForm(project) {
 // ── Init ───────────────────────────────────────────────────────────────────
 loadProjects();
 route();
+
+const ssoError = new URLSearchParams(location.search).get('sso_error');
+if (ssoError) {
+  toast(SSO_ERRORS[ssoError] || 'Single sign-on failed', true);
+  history.replaceState(null, '', location.pathname + location.hash);
+}
 setInterval(() => {
   const anyLogOpen = document.querySelector('.log-panel.open') !== null;
   if (Object.keys(streams).length === 0 && !anyLogOpen) loadProjects();
