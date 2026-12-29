@@ -59,6 +59,7 @@ if [ "$BEFORE_SHA" = "$AFTER_SHA" ] && [ "$FORCE" = false ]; then
   if [ -z "$RUNNING_SHA" ] || [ "$RUNNING_SHA" = "$AFTER_SHA" ]; then
     echo "==> No new commits (still at ${AFTER_SHA:0:7}). Nothing to do — skipping build and restart."
     echo "    Pass --force to rebuild and restart anyway."
+    echo "##DEPLOY_STATUS:NO_CHANGE##"
     exit 0
   fi
   echo "==> No new commits, but the running container is on ${RUNNING_SHA:0:7} instead of ${AFTER_SHA:0:7}."
@@ -69,6 +70,13 @@ if [ "$BEFORE_SHA" = "$AFTER_SHA" ]; then
   echo "==> No new commits, but --force was given — rebuilding anyway."
 else
   echo "==> Code changed (${BEFORE_SHA:0:7} -> ${AFTER_SHA:0:7})."
+fi
+
+# A forced rebuild of code that was already running is not a change.
+if [ "$BEFORE_SHA" != "$AFTER_SHA" ] || { [ -n "$RUNNING_SHA" ] && [ "$RUNNING_SHA" != "$AFTER_SHA" ]; }; then
+  echo "##DEPLOY_STATUS:UPDATED##"
+else
+  echo "##DEPLOY_STATUS:NO_CHANGE##"
 fi
 
 echo "==> Building image with docker buildx"

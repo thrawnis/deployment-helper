@@ -942,7 +942,7 @@ async function renderScheduleSection() {
 
   const desc = document.createElement('p');
   desc.style.cssText = 'color:var(--muted); font-size:0.8rem; margin-bottom:0.75rem;';
-  desc.textContent = 'Projects marked "Include in daily schedule" below will redeploy automatically at this time every day, one after another. Deployment Helper runs first if it\'s included. Every project is excluded by default. A summary email is sent (via SMTP settings in .env) once the run finishes.';
+  desc.textContent = 'Projects marked "Include in daily schedule" below will redeploy automatically at this time every day, one after another. Deployment Helper runs first if it\'s included. Every project is excluded by default. A summary email is sent (via SMTP settings in .env) only if an app changed, failed or was skipped.';
   wrap.appendChild(desc);
 
   let schedule;

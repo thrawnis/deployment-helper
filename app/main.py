@@ -303,6 +303,9 @@ async def _send_schedule_report(results: list[dict]) -> None:
     if not results:
         _schedule_log("No projects were scheduled — skipping email report")
         return
+    if not any(r.get("updated") is True or r.get("status") != "success" for r in results):
+        _schedule_log("No changes or errors — skipping email report")
+        return
     subject, html = _build_report_email(results)
     try:
         await asyncio.to_thread(_send_email_sync, subject, html)
@@ -840,9 +843,9 @@ async def _run_scheduled_deploys(
         remaining.pop(0)
         _save_schedule_run({"date": today, "remaining_ids": remaining, "results": results})
 
-    _clear_schedule_run()
     _schedule_log("=== Scheduled run complete ===")
     await _send_schedule_report(results)
+    _clear_schedule_run()
 
 
 async def _scheduler_loop() -> None:
@@ -874,8 +877,10 @@ async def _on_startup() -> None:
     # mid-run, so pick back up with whatever projects were left, carrying
     # forward results already recorded so the final email report is complete.
     progress = _load_schedule_run()
-    if progress and progress.get("date") == date.today().isoformat() and progress.get("remaining_ids"):
-        remaining = progress["remaining_ids"]
+    if progress and progress.get("date") == date.today().isoformat() and (
+        progress.get("remaining_ids") or progress.get("results")
+    ):
+        remaining = progress.get("remaining_ids", [])
         prior_results = progress.get("results", [])
         _schedule_log(f"Resuming interrupted scheduled run: {len(remaining)} project(s) left")
         asyncio.create_task(_run_scheduled_deploys(remaining, prior_results))
