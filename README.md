@@ -97,7 +97,11 @@ This runs entirely inside the app — no host cron job is needed.
 
 ### Email report
 
-If `SMTP_HOST`, `SMTP_FROM`, and `SMTP_TO` are set in `.env`, a summary email is sent after the nightly run **only if at least one app had a detected change, failed, or was skipped**. Apps whose update status is unknown don't count as changed. The email is a simple HTML table with each app's name, whether it deployed successfully, and whether an update was actually detected (see **Update Detection** below). Skipped projects (e.g. blocked by a concurrent deploy) are included too. Use **Send test email** in the **Daily Schedule** section of the admin panel to verify your SMTP settings without waiting for the scheduled run.
+With `SMTP_HOST` and `SMTP_FROM` set in `.env`, the nightly run can email a summary table. Recipients come from the **Daily Schedule** settings, or `SMTP_TO` if that field is blank.
+
+The same settings section controls when an email is sent (updated, failed, skipped, unknown status, every run, or a weekly check-in) and what it contains (which apps are listed, error highlighting, log lines from failed apps, summary subject, latest commit and run time). Log lines are copied into the email as printed, so turn that option off if a deploy script prints secrets.
+
+The weekly check-in goes out after a scheduled run when no report has been sent for 7 days. It can't be sent if no run happens. **Send test email** uses your saved settings.
 
 ## Update Detection
 

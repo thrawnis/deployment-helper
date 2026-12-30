@@ -942,7 +942,7 @@ async function renderScheduleSection() {
 
   const desc = document.createElement('p');
   desc.style.cssText = 'color:var(--muted); font-size:0.8rem; margin-bottom:0.75rem;';
-  desc.textContent = 'Projects marked "Include in daily schedule" below will redeploy automatically at this time every day, one after another. Deployment Helper runs first if it\'s included. Every project is excluded by default. A summary email is sent (via SMTP settings in .env) only if an app changed, failed or was skipped.';
+  desc.textContent = 'Projects marked "Include in daily schedule" below will redeploy automatically at this time every day, one after another. Deployment Helper runs first if it\'s included. Every project is excluded by default. A summary email is sent (via SMTP settings in .env) according to the settings below.';
   wrap.appendChild(desc);
 
   let schedule;
@@ -963,6 +963,56 @@ async function renderScheduleSection() {
       <input name="timezone" value="${escapeHtml(schedule.timezone || 'UTC')}" placeholder="UTC" required />
     </div>`;
 
+  const email = schedule.email || {};
+  const groups = [
+    ['Send an email when', [
+      ['send_updated', 'An app was updated'],
+      ['send_failed', 'An app failed'],
+      ['send_skipped', 'An app was skipped'],
+      ['send_unknown', 'An app\'s status is unknown'],
+      ['send_always', 'Every run, even if nothing was updated'],
+      ['weekly_heartbeat', 'Weekly check-in if nothing else was sent for 7 days'],
+    ]],
+    ['In the email', [
+      ['show_unchanged', 'List apps with no changes'],
+      ['show_unknown', 'List apps with unknown status'],
+      ['highlight_errors', 'Highlight errors and list them first'],
+      ['include_errors', 'Last 20 log lines of failed apps'],
+      ['summary_subject', 'Summary in the subject line'],
+      ['include_commit', 'Latest commit of updated apps'],
+      ['include_runtime', 'Run time of each app'],
+    ]],
+  ];
+  const checkboxKeys = [];
+  groups.forEach(([heading, options]) => {
+    const group = document.createElement('div');
+    group.className = 'form-group';
+    const headingEl = document.createElement('label');
+    headingEl.textContent = heading;
+    group.appendChild(headingEl);
+    options.forEach(([key, text]) => {
+      checkboxKeys.push(key);
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex; align-items:center; gap:0.5rem; cursor:pointer; color:var(--text);';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.name = key;
+      box.checked = !!email[key];
+      box.style.width = 'auto';
+      label.append(box, text);
+      group.appendChild(label);
+    });
+    form.appendChild(group);
+  });
+
+  const toGroup = document.createElement('div');
+  toGroup.className = 'form-group';
+  const toDefault = (schedule.default_recipients || []).join(', ');
+  toGroup.innerHTML = `<label>Recipients (comma separated, blank uses SMTP_TO)</label>
+    <input name="recipients" value="${escapeHtml(email.recipients || '').replace(/"/g, '&quot;')}" />`;
+  toGroup.querySelector('input').placeholder = toDefault || 'you@example.com';
+  form.appendChild(toGroup);
+
   const tzInput = form.querySelector('[name="timezone"]');
   const detectTzBtn = document.createElement('button');
   detectTzBtn.type = 'button';
@@ -976,7 +1026,7 @@ async function renderScheduleSection() {
       toast('Could not detect your browser timezone', true);
     }
   };
-  form.querySelector('.form-group:last-of-type').appendChild(detectTzBtn);
+  tzInput.parentElement.appendChild(detectTzBtn);
 
   const actions = document.createElement('div');
   actions.style.cssText = 'display:flex; justify-content:flex-end; gap:0.5rem;';
@@ -984,6 +1034,7 @@ async function renderScheduleSection() {
   testEmailBtn.type = 'button';
   testEmailBtn.className = 'btn-secondary';
   testEmailBtn.textContent = 'Send test email';
+  testEmailBtn.title = 'Uses your saved settings';
   testEmailBtn.onclick = async () => {
     testEmailBtn.disabled = true;
     const originalText = testEmailBtn.textContent;
@@ -1002,7 +1053,7 @@ async function renderScheduleSection() {
   const saveBtn = document.createElement('button');
   saveBtn.type = 'submit';
   saveBtn.className = 'btn-primary';
-  saveBtn.textContent = 'Save time';
+  saveBtn.textContent = 'Save';
   actions.appendChild(saveBtn);
   form.appendChild(actions);
 
@@ -1010,7 +1061,9 @@ async function renderScheduleSection() {
     e.preventDefault();
     const fd = new FormData(form);
     try {
-      await apiBody('PUT', '/api/admin/schedule', { time: fd.get('time'), timezone: fd.get('timezone') });
+      const settings = { recipients: fd.get('recipients').trim() };
+      checkboxKeys.forEach(key => { settings[key] = fd.has(key); });
+      await apiBody('PUT', '/api/admin/schedule', { time: fd.get('time'), timezone: fd.get('timezone'), email: settings });
       toast('Schedule saved');
     } catch (err) {
       toast(err.message, true);

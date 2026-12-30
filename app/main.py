@@ -25,7 +25,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
-from app import sso  # noqa: E402  (reads env vars)
+from app import report, sso  # noqa: E402  (sso reads env vars)
 
 # ── Config ─────────────────────────────────────────────────────────────────
 
@@ -37,6 +37,7 @@ SCHEDULE_FILE = DATA_DIR / "schedule.json"
 SCHEDULE_RUN_FILE = DATA_DIR / "schedule_run.json"
 SCHEDULE_TRIGGER_FILE = DATA_DIR / "schedule_last_trigger.json"
 SCHEDULE_LOG_FILE = DATA_DIR / "schedule.log"
+EMAIL_SENT_FILE = DATA_DIR / "email_last_sent.json"
 MAX_HISTORY = 5
 DEPLOY_STATE_TTL = 120  # seconds to keep finished deploy state in memory
 DASHBOARD_NAME = "deployment helper"
@@ -225,91 +226,63 @@ def _schedule_log(msg: str) -> None:
 # ── Nightly schedule email report ───────────────────────────────────────────
 
 
-def _build_report_email(results: list[dict]) -> tuple[str, str]:
-    today = date.today().isoformat()
-    subject = f"Deployment Helper — nightly schedule report ({today})"
-
-    status_labels = {
-        "success": "✅ Success",
-        "failed": "❌ Failed",
-        "skipped": "⏭️ Skipped",
-    }
-    row_html = []
-    for r in results:
-        status = status_labels.get(r.get("status"), r.get("status", "unknown"))
-        restarted = r.get("updated")
-        updated = "Yes" if restarted is True else "No" if restarted is False else "Unknown"
-        row_html.append(
-            "<tr>"
-            f"<td style='padding:6px 12px;border:1px solid #ccc;'>{r.get('name', '')}</td>"
-            f"<td style='padding:6px 12px;border:1px solid #ccc;'>{status}</td>"
-            f"<td style='padding:6px 12px;border:1px solid #ccc;'>{updated}</td>"
-            "</tr>"
-        )
-    table_body = "\n".join(row_html) or (
-        "<tr><td colspan='3' style='padding:6px 12px;'>No projects were scheduled.</td></tr>"
-    )
-
-    html = f"""\
-<html>
-<body style="font-family: -apple-system, Arial, sans-serif; color:#111;">
-  <h2 style="margin-bottom:0.25rem;">Nightly deploy schedule report</h2>
-  <p style="color:#555; margin-top:0;">{today}</p>
-  <table style="border-collapse: collapse; font-size: 14px;">
-    <thead>
-      <tr>
-        <th style="padding:6px 12px;border:1px solid #ccc; text-align:left; background:#f3f3f3;">App</th>
-        <th style="padding:6px 12px;border:1px solid #ccc; text-align:left; background:#f3f3f3;">Result</th>
-        <th style="padding:6px 12px;border:1px solid #ccc; text-align:left; background:#f3f3f3;">Updated</th>
-      </tr>
-    </thead>
-    <tbody>
-      {table_body}
-    </tbody>
-  </table>
-</body>
-</html>
-"""
-    return subject, html
-
-
-def _send_email_sync(subject: str, html_body: str) -> None:
-    if not SMTP_HOST or not SMTP_FROM or not SMTP_TO:
+def _send_email_sync(subject: str, html_body: str, recipients: list[str]) -> None:
+    if not SMTP_HOST or not SMTP_FROM or not recipients:
         raise RuntimeError(
-            "SMTP is not configured — set SMTP_HOST, SMTP_FROM, and SMTP_TO in .env"
+            "SMTP is not configured — set SMTP_HOST and SMTP_FROM in .env, and a recipient "
+            "in the settings or SMTP_TO"
         )
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
     msg["From"] = SMTP_FROM
-    msg["To"] = ", ".join(SMTP_TO)
+    msg["To"] = ", ".join(recipients)
     msg.attach(MIMEText(html_body, "html"))
 
     if SMTP_PORT == 465:
         with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as server:
             if SMTP_USERNAME:
                 server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.sendmail(SMTP_FROM, SMTP_TO, msg.as_string())
+            server.sendmail(SMTP_FROM, recipients, msg.as_string())
     else:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as server:
             if SMTP_USE_TLS:
                 server.starttls()
             if SMTP_USERNAME:
                 server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.sendmail(SMTP_FROM, SMTP_TO, msg.as_string())
+            server.sendmail(SMTP_FROM, recipients, msg.as_string())
+
+
+def _email_settings() -> dict:
+    return report.merge_settings(_load_schedule().get("email"))
+
+
+def _recipients(settings: dict) -> list[str]:
+    return report.parse_recipients(settings["recipients"]) or SMTP_TO
+
+
+def _load_email_sent_date() -> str | None:
+    try:
+        return json.loads(EMAIL_SENT_FILE.read_text()).get("date")
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
 
 
 async def _send_schedule_report(results: list[dict]) -> None:
     if not results:
         _schedule_log("No projects were scheduled — skipping email report")
         return
-    if not any(r.get("updated") is True or r.get("status") != "success" for r in results):
-        _schedule_log("No changes or errors — skipping email report")
-        return
-    subject, html = _build_report_email(results)
     try:
-        await asyncio.to_thread(_send_email_sync, subject, html)
-        _schedule_log(f"Email report sent to {', '.join(SMTP_TO)}")
+        settings = _email_settings()
+        reason = report.send_reason(results, settings, _load_email_sent_date())
+        if not reason:
+            _schedule_log("Nothing matched the email settings — skipping email report")
+            return
+        subject, html = report.build(results, settings, heartbeat=reason == "heartbeat")
+        recipients = _recipients(settings)
+        await asyncio.to_thread(_send_email_sync, subject, html, recipients)
+        EMAIL_SENT_FILE.write_text(json.dumps({"date": date.today().isoformat()}))
+        _schedule_log(f"Email report sent to {', '.join(recipients)}")
     except Exception as exc:
         _schedule_log(f"Failed to send email report: {exc}")
 
@@ -687,7 +660,7 @@ async def admin_delete_project(project_id: str) -> dict:
 
 @app.get("/api/admin/schedule", dependencies=[Depends(require_admin)])
 async def admin_get_schedule() -> dict:
-    return _load_schedule()
+    return {**_load_schedule(), "email": _email_settings(), "default_recipients": SMTP_TO}
 
 
 @app.put("/api/admin/schedule", dependencies=[Depends(require_admin)])
@@ -703,24 +676,41 @@ async def admin_set_schedule(payload: dict) -> dict:
             400, f'Unknown timezone "{tz_name}" — use an IANA name like America/New_York or UTC'
         )
 
-    data = {"time": f"{hh:02d}:{mm:02d}", "timezone": tz_name}
+    email = _email_settings()
+    submitted = payload.get("email") or {}
+    for key, default in report.DEFAULTS.items():
+        if key in submitted:
+            email[key] = type(default)(submitted[key])
+    try:
+        report.parse_recipients(email["recipients"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    data = {"time": f"{hh:02d}:{mm:02d}", "timezone": tz_name, "email": email}
     _save_schedule(data)
     return data
 
 
 @app.post("/api/admin/schedule/test-email", dependencies=[Depends(require_admin)])
 async def admin_test_email() -> dict:
-    subject, html = _build_report_email(
+    settings = _email_settings()
+    subject, html = report.build(
         [
-            {"name": "Example App", "status": "success", "updated": True},
-            {"name": "Other App", "status": "failed", "updated": False},
-        ]
+            {"name": "Example App", "status": "success", "updated": True, "seconds": 74,
+             "commit": "abc1234 Example change"},
+            {"name": "Other App", "status": "failed", "updated": False, "seconds": 5,
+             "log_tail": ["Building image...", "ERROR: example failure"]},
+            {"name": "Quiet App", "status": "success", "updated": False, "seconds": 2},
+            {"name": "Mystery App", "status": "success", "updated": None, "seconds": 3},
+        ],
+        settings,
     )
     try:
-        await asyncio.to_thread(_send_email_sync, f"[Test] {subject}", html)
+        recipients = _recipients(settings)
+        await asyncio.to_thread(_send_email_sync, f"[Test] {subject}", html, recipients)
     except Exception as exc:
         raise HTTPException(400, str(exc))
-    return {"ok": True, "sent_to": SMTP_TO}
+    return {"ok": True, "sent_to": recipients}
 
 
 # ── Deploy runner ──────────────────────────────────────────────────────────
@@ -821,10 +811,16 @@ async def _scheduled_deploy_one(project: dict) -> dict:
     _schedule_log(f"Starting: {name}")
     await _run_deploy(pid, project, state)
     _schedule_log(f"Finished: {name} (success={state.success})")
+    elapsed = datetime.fromisoformat(state.finished_at) - datetime.fromisoformat(state.started_at)
     return {
         "name": name,
         "status": "success" if state.success else "failed",
         "updated": state.updated,
+        "seconds": elapsed.total_seconds(),
+        "commit": _git(project["path"], "log", "-1", "--format=%h %s") if state.updated else "",
+        "log_tail": [] if state.success else report.clean_log_tail(
+            [e["text"] for e in state.logs if e.get("type") == "log"]
+        ),
     }
 
 
