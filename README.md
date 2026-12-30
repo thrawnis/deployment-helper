@@ -114,6 +114,8 @@ This is independent of the exit code — a script can print `NO_CHANGE` and stil
 
 **Fallback: automatic container check.** If a script never prints the marker, the dashboard checks whether the project's `api` service container (via `docker compose ps` + `docker inspect`) actually got a new container ID or start time before vs. after the deploy. This works out of the box with no changes to existing scripts, but only if the service is literally named `api` and the project uses Docker Compose.
 
+Deployment Helper's own deploys are the exception: without a marker, the dashboard compares the git commit before and after.
+
 If neither signal is available, "Updated" shows as unknown rather than guessing.
 
 

@@ -731,6 +731,9 @@ async def _run_deploy(
 ) -> None:
     before_container = _get_container_state(project["path"])
     script = project["script"] + " --force" if force else project["script"]
+    # The dashboard restarts only after its script exits, so a container check
+    # can't see its own update. Compare the checked-out commit instead.
+    own_sha = _git(project["path"], "rev-parse", "HEAD") if _is_dashboard(project) else ""
     try:
         proc = await asyncio.create_subprocess_shell(
             script,
@@ -754,6 +757,8 @@ async def _run_deploy(
     marker_status = _parse_deploy_status_marker(state.logs)
     if marker_status is not None:
         state.updated = marker_status
+    elif own_sha and (new_sha := _git(project["path"], "rev-parse", "HEAD")):
+        state.updated = new_sha != own_sha
     else:
         state.updated = _container_restarted(before_container, after_container)
 
