@@ -123,6 +123,10 @@ Deployment Helper's own deploys are the exception: without a marker, the dashboa
 If neither signal is available, "Updated" shows as unknown rather than guessing.
 
 
+## Staying signed in
+
+**Remember me** is checked by default and keeps you signed in for 30 days, including across redeploys. Unchecked, you are signed out when the browser closes, or after 8 hours. Changing the password or the SSO allowlist in `.env` signs everyone out.
+
 ## Single Sign-On
 
 The admin panel can use any OpenID Connect provider. Set the `OIDC_*` values from `.env.example`, then run `./rebuild.sh --force`. `OIDC_REDIRECT_URI` must be the public address of this dashboard followed by `/api/admin/oidc/callback`, and you need to browse the dashboard at that same address when signing in.

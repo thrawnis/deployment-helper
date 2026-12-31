@@ -825,18 +825,28 @@ async function renderAdminLogin() {
   narrow.className = 'admin-narrow';
   adminBody.appendChild(narrow);
 
+  // Applies to both SSO and password sign-in.
+  const rememberLabel = document.createElement('label');
+  rememberLabel.style.cssText = 'display:flex; align-items:center; gap:0.5rem; cursor:pointer; font-size:0.85rem; margin-bottom:1rem;';
+  const remember = document.createElement('input');
+  remember.type = 'checkbox';
+  remember.id = 'admin-remember';
+  remember.checked = true;
+  rememberLabel.append(remember, 'Remember me for 30 days');
+
   if (auth.sso_enabled) {
     const ssoBtn = document.createElement('button');
     ssoBtn.type = 'button';
     ssoBtn.className = 'btn-primary';
     ssoBtn.style.cssText = 'width:100%; margin-bottom:1rem;';
     ssoBtn.textContent = `Sign in with ${auth.sso_name}`;
-    ssoBtn.onclick = () => { location.href = '/api/admin/oidc/login'; };
+    ssoBtn.onclick = () => { location.href = `/api/admin/oidc/login?remember=${remember.checked}`; };
     narrow.appendChild(ssoBtn);
   }
 
   if (!auth.password_enabled) {
-    if (!auth.sso_enabled) {
+    if (auth.sso_enabled) narrow.appendChild(rememberLabel);
+    else {
       const p = document.createElement('p');
       p.style.cssText = 'color:var(--muted); font-size:0.85rem;';
       p.textContent = 'Password login is disabled and single sign-on is not configured. Check the .env file and the container logs.';
@@ -860,13 +870,14 @@ async function renderAdminLogin() {
   submitBtn.textContent = 'Log in';
   actions.appendChild(submitBtn);
   form.appendChild(actions);
+  form.insertBefore(rememberLabel, actions);
   narrow.appendChild(form);
 
   form.onsubmit = async (e) => {
     e.preventDefault();
     const password = document.getElementById('admin-password').value;
     try {
-      await apiBody('POST', '/api/admin/login', { password });
+      await apiBody('POST', '/api/admin/login', { password, remember: remember.checked });
       renderAdminEditor();
     } catch (err) {
       toast(err.message, true);

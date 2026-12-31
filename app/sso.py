@@ -62,7 +62,7 @@ class SSOConfig:
         return bool(self.allowed_groups & {str(g).lower() for g in groups})
 
 
-def build_router(config: SSOConfig, start_session: Callable[[Response], None]) -> APIRouter:
+def build_router(config: SSOConfig, start_session: Callable[[Response, bool], None]) -> APIRouter:
     router = APIRouter()
     oauth = OAuth()
     oauth.register(
@@ -77,10 +77,11 @@ def build_router(config: SSOConfig, start_session: Callable[[Response], None]) -
         return RedirectResponse(f"/?sso_error={code}#admin", status_code=303)
 
     @router.get("/api/admin/oidc/login")
-    async def oidc_login(request: Request):
+    async def oidc_login(request: Request, remember: bool = True):
         if not config.enabled:
             raise HTTPException(404, "SSO is not configured")
         try:
+            request.session["remember"] = remember
             return await oauth.sso.authorize_redirect(request, config.redirect_uri)
         except Exception as exc:
             log.warning("SSO login could not start: %r", exc)
@@ -112,7 +113,7 @@ def build_router(config: SSOConfig, start_session: Callable[[Response], None]) -
             return fail("denied")
 
         response = RedirectResponse("/#admin", status_code=303)
-        start_session(response)
+        start_session(response, request.session.pop("remember", True))
         return response
 
     return router

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -48,6 +50,7 @@ SCHEDULER_POLL_INTERVAL = 30  # seconds
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 SESSION_COOKIE = "admin_session"
 SESSION_TTL = 8 * 3600  # 8 hours
+REMEMBER_TTL = 30 * 24 * 3600  # "Remember me"
 PASSWORD_LOGIN_ENABLED = os.getenv("PASSWORD_LOGIN_ENABLED", "true").strip().lower() not in (
     "false", "0", "no", "off",
 )
@@ -306,21 +309,61 @@ _active: dict[str, DeployState] = {}
 
 # ── Admin auth ───────────────────────────────────────────────────────────────
 
-_sessions: dict[str, float] = {}  # token -> expiry epoch seconds
+SESSIONS_FILE = DATA_DIR / "sessions.json"  # holds token hashes, never tokens
 
 
-def _new_session() -> str:
+def _load_sessions() -> dict:
+    try:
+        return json.loads(SESSIONS_FILE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _save_sessions() -> None:
+    now = time.time()
+    for key in [k for k, v in _sessions.items() if v["expires"] < now]:
+        del _sessions[key]
+    SESSIONS_FILE.touch(mode=0o600)
+    SESSIONS_FILE.write_text(json.dumps(_sessions))
+
+
+# Saved to disk so that a redeploy doesn't sign everyone out.
+_sessions: dict[str, dict] = _load_sessions()
+
+
+def _token_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _auth_fingerprint(token: str) -> str:
+    """Changes when the login settings do, which ends existing sessions."""
+    settings = [
+        ADMIN_PASSWORD, PASSWORD_LOGIN_ENABLED, SSO.metadata_url,
+        sorted(SSO.allowed_users), sorted(SSO.allowed_groups),
+    ]
+    return hmac.new(token.encode(), json.dumps(settings).encode(), hashlib.sha256).hexdigest()
+
+
+def _new_session(ttl: int) -> str:
     token = secrets.token_urlsafe(32)
-    _sessions[token] = time.time() + SESSION_TTL
+    _sessions[_token_key(token)] = {"expires": time.time() + ttl, "auth": _auth_fingerprint(token)}
+    _save_sessions()
     return token
+
+
+def _end_session(token: str) -> None:
+    if _sessions.pop(_token_key(token), None):
+        _save_sessions()
 
 
 def _valid_session(token: str | None) -> bool:
     if not token:
         return False
-    expiry = _sessions.get(token)
-    if not expiry or expiry < time.time():
-        _sessions.pop(token, None)
+    session = _sessions.get(_token_key(token))
+    if not session:
+        return False
+    if session["expires"] < time.time() or session["auth"] != _auth_fingerprint(token):
+        _end_session(token)
         return False
     return True
 
@@ -537,20 +580,24 @@ async def docker_logs(project_id: str) -> dict:
 # ── Admin routes (project config management) ────────────────────────────────
 
 
-def _start_session(response: Response, secure: bool = False) -> None:
+def _start_session(response: Response, remember: bool, secure: bool = False) -> None:
     response.set_cookie(
         SESSION_COOKIE,
-        _new_session(),
+        _new_session(REMEMBER_TTL if remember else SESSION_TTL),
         httponly=True,
         samesite="lax",
         secure=secure,
-        max_age=SESSION_TTL,
+        # No max_age: the cookie goes when the browser closes.
+        max_age=REMEMBER_TTL if remember else None,
     )
 
 
 app.include_router(
     sso.build_router(
-        SSO, lambda response: _start_session(response, SSO.redirect_uri.startswith("https://"))
+        SSO,
+        lambda response, remember: _start_session(
+            response, remember, SSO.redirect_uri.startswith("https://")
+        ),
     )
 )
 
@@ -573,7 +620,7 @@ async def admin_login(payload: dict, response: Response) -> dict:
     password = str(payload.get("password", ""))
     if not secrets.compare_digest(password, ADMIN_PASSWORD):
         raise HTTPException(401, "Incorrect password")
-    _start_session(response)
+    _start_session(response, bool(payload.get("remember", True)))
     return {"ok": True}
 
 
@@ -581,7 +628,7 @@ async def admin_login(payload: dict, response: Response) -> dict:
 async def admin_logout(request: Request, response: Response) -> dict:
     token = request.cookies.get(SESSION_COOKIE)
     if token:
-        _sessions.pop(token, None)
+        _end_session(token)
     response.delete_cookie(SESSION_COOKIE)
     return {"ok": True}
 
