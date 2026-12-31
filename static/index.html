@@ -1061,6 +1061,26 @@ async function renderScheduleSection() {
     }
   };
   actions.appendChild(testEmailBtn);
+  const runNowBtn = document.createElement('button');
+  runNowBtn.type = 'button';
+  runNowBtn.className = 'btn-secondary';
+  runNowBtn.textContent = 'Run now';
+  runNowBtn.title = 'Deploys every project included in the daily schedule, using your saved settings';
+  runNowBtn.onclick = async () => {
+    if (!confirm('Deploy every project included in the daily schedule now?')) return;
+    runNowBtn.disabled = true;
+    try {
+      const { count } = await apiBody('POST', '/api/admin/schedule/run-now', {});
+      toast(`Run started for ${count} project(s)`);
+      location.hash = '';
+      loadProjects();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      runNowBtn.disabled = false;
+    }
+  };
+  actions.appendChild(runNowBtn);
   const saveBtn = document.createElement('button');
   saveBtn.type = 'submit';
   saveBtn.className = 'btn-primary';

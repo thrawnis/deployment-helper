@@ -95,6 +95,8 @@ At the configured time, every day, the app deploys each opted-in project sequent
 
 This runs entirely inside the app — no host cron job is needed.
 
+**Run now** in the same section starts the run immediately, with the same order and email settings. It doesn't replace that day's scheduled run.
+
 ### Email report
 
 With `SMTP_HOST` and `SMTP_FROM` set in `.env`, the nightly run can email a summary table. Recipients come from the **Daily Schedule** settings, or `SMTP_TO` if that field is blank.

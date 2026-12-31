@@ -738,6 +738,20 @@ async def admin_set_schedule(payload: dict) -> dict:
     return data
 
 
+@app.post("/api/admin/schedule/run-now", dependencies=[Depends(require_admin)])
+async def admin_run_now() -> dict:
+    if _run_tasks:
+        raise HTTPException(409, "A scheduled run is already in progress")
+    if any(not s.done for s in _active.values()):
+        raise HTTPException(409, "A deploy is in progress. Try again when it finishes")
+    ids = _scheduled_project_ids()
+    if not ids:
+        raise HTTPException(400, 'No projects are marked "Include in daily schedule"')
+    _schedule_log("Run started manually")
+    _start_run(ids)
+    return {"ok": True, "count": len(ids)}
+
+
 @app.post("/api/admin/schedule/test-email", dependencies=[Depends(require_admin)])
 async def admin_test_email() -> dict:
     settings = _email_settings()
@@ -871,6 +885,21 @@ async def _scheduled_deploy_one(project: dict) -> dict:
     }
 
 
+# One run at a time: a second one waits for the first to finish.
+_run_lock = asyncio.Lock()
+_run_tasks: set[asyncio.Task] = set()
+
+
+def _start_run(project_ids: list[str], prior_results: list[dict] | None = None) -> None:
+    async def locked() -> None:
+        async with _run_lock:
+            await _run_scheduled_deploys(project_ids, prior_results)
+
+    task = asyncio.create_task(locked())
+    _run_tasks.add(task)
+    task.add_done_callback(_run_tasks.discard)
+
+
 async def _run_scheduled_deploys(
     project_ids: list[str], prior_results: list[dict] | None = None
 ) -> None:
@@ -911,7 +940,7 @@ async def _scheduler_loop() -> None:
                 _save_last_trigger_date(today_str)
                 ids = _scheduled_project_ids()
                 if ids:
-                    asyncio.create_task(_run_scheduled_deploys(ids))
+                    _start_run(ids)
                 else:
                     _schedule_log("Scheduled time reached but no projects are opted in — skipping")
         except Exception as exc:
@@ -931,7 +960,7 @@ async def _on_startup() -> None:
         remaining = progress.get("remaining_ids", [])
         prior_results = progress.get("results", [])
         _schedule_log(f"Resuming interrupted scheduled run: {len(remaining)} project(s) left")
-        asyncio.create_task(_run_scheduled_deploys(remaining, prior_results))
+        _start_run(remaining, prior_results)
     else:
         _clear_schedule_run()
 
